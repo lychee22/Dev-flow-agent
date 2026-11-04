@@ -28,11 +28,7 @@ type RepoSource = "remote" | "local";
 type RepoSyncResult = {
   repo_id: string;
   status: string;
-  synced: {
-    issues: number;
-    pull_requests: number;
-    workflow_runs: number;
-  };
+  synced: Record<string, number>;
   message: string;
   sources: Record<string, { status: string; count: number; complete: boolean; pages: number }>;
   errors: string[];
@@ -41,6 +37,7 @@ type RepoSyncResult = {
 const providers = [
   { value: "github", label: "GitHub", hint: "默认平台，支持 public repo 和 Personal Access Token。" },
   { value: "github_compatible", label: "自定义 GitHub-compatible API", hint: "适合 GitHub Enterprise、Gitea 或兼容 GitHub REST 的网关。" },
+  { value: "svn", label: "SVN (Subversion)", hint: "连接远程 SVN 仓库并同步版本历史、提交日志与变更路径，需要本机安装 svn 客户端。" },
   { value: "gitlab", label: "GitLab", hint: "界面已预留，真实同步需要单独适配 GitLab API。" },
   { value: "gitee", label: "Gitee", hint: "界面已预留，真实同步需要单独适配 Gitee API。" }
 ];
@@ -52,6 +49,7 @@ export default function ReposPage() {
   const [provider, setProvider] = useState("github");
   const [owner, setOwner] = useState("");
   const [repo, setRepo] = useState("");
+  const [svnUrl, setSvnUrl] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [cloneParentDir, setCloneParentDir] = useState("");
   const [apiBaseUrl, setApiBaseUrl] = useState("https://api.github.com");
@@ -60,7 +58,8 @@ export default function ReposPage() {
   const [loading, setLoading] = useState(false);
 
   const selectedProvider = providers.find((item) => item.value === provider) ?? providers[0];
-  const supportsRealConnect = provider === "github" || provider === "github_compatible";
+  const isSvn = provider === "svn";
+  const supportsRealConnect = provider === "github" || provider === "github_compatible" || isSvn;
 
   async function refreshRepos(nextSelectedId?: string) {
     const items = await apiGet<Repository[]>("/api/repos");
@@ -77,6 +76,7 @@ export default function ReposPage() {
       sync_issues: true,
       sync_pull_requests: true,
       sync_workflow_runs: true,
+      sync_revisions: true,
       limit: null
     });
     setSelectedRepoId(repoId);
@@ -85,7 +85,11 @@ export default function ReposPage() {
   }
 
   async function connect() {
-    if (source === "remote" && (!owner.trim() || !repo.trim())) {
+    if (isSvn && !svnUrl.trim()) {
+      setResult(JSON.stringify({ error: "请填写 SVN 仓库地址。" }, null, 2));
+      return;
+    }
+    if (!isSvn && source === "remote" && (!owner.trim() || !repo.trim())) {
       setResult(JSON.stringify({ error: "请填写 Owner / Namespace 和 Repository。" }, null, 2));
       return;
     }
@@ -96,8 +100,9 @@ export default function ReposPage() {
     setLoading(true);
     try {
       const connected = await apiPost<RepoConnectResult>("/api/repos/connect", {
-        owner: source === "remote" ? owner.trim() : undefined,
-        repo: source === "remote" ? repo.trim() : undefined,
+        owner: isSvn ? undefined : source === "remote" ? owner.trim() : undefined,
+        repo: isSvn ? undefined : source === "remote" ? repo.trim() : undefined,
+        svn_url: isSvn ? svnUrl.trim() : undefined,
         local_path: source === "local" ? localPath.trim() : undefined,
         clone_parent_dir: source === "remote" && cloneParentDir.trim() ? cloneParentDir.trim() : undefined,
         provider,
@@ -150,27 +155,29 @@ export default function ReposPage() {
 
   return (
     <>
-      <PageTitle title="仓库接入" description="连接真实 Git 仓库后会立即触发后台同步；生产环境可配置 Webhook 实时触发，并通过定时同步兜底。" />
+      <PageTitle title="仓库接入" description="连接真实 Git 仓库或 SVN 仓库后会立即触发后台同步；生产环境可配置 Webhook 实时触发，并通过定时同步兜底。" />
 
       <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <Card>
           <div className="grid gap-4">
-            <div className="grid grid-cols-2 overflow-hidden rounded-md border border-line bg-slate-50 p-1">
-              <button
-                type="button"
-                onClick={() => setSource("remote")}
-                className={`h-9 rounded px-3 text-sm font-medium transition ${source === "remote" ? "bg-white text-ink shadow-sm" : "text-slate-600 hover:text-ink"}`}
-              >
-                GitHub 地址
-              </button>
-              <button
-                type="button"
-                onClick={() => setSource("local")}
-                className={`h-9 rounded px-3 text-sm font-medium transition ${source === "local" ? "bg-white text-ink shadow-sm" : "text-slate-600 hover:text-ink"}`}
-              >
-                本地仓库
-              </button>
-            </div>
+            {!isSvn && (
+              <div className="grid grid-cols-2 overflow-hidden rounded-md border border-line bg-slate-50 p-1">
+                <button
+                  type="button"
+                  onClick={() => setSource("remote")}
+                  className={`h-9 rounded px-3 text-sm font-medium transition ${source === "remote" ? "bg-white text-ink shadow-sm" : "text-slate-600 hover:text-ink"}`}
+                >
+                  GitHub 地址
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSource("local")}
+                  className={`h-9 rounded px-3 text-sm font-medium transition ${source === "local" ? "bg-white text-ink shadow-sm" : "text-slate-600 hover:text-ink"}`}
+                >
+                  本地仓库
+                </button>
+              </div>
+            )}
 
             <div className="grid gap-4 lg:grid-cols-[260px_1fr_1fr]">
               <label className="text-sm font-medium text-slate-700">
@@ -183,6 +190,10 @@ export default function ReposPage() {
                     setProvider(next);
                     if (next === "github") setApiBaseUrl("https://api.github.com");
                     if (next === "github_compatible") setApiBaseUrl("https://api.example.com");
+                    if (next === "svn") {
+                      setApiBaseUrl("");
+                      setSource("remote");
+                    }
                     if (next === "gitlab") setApiBaseUrl("https://gitlab.com/api/v4");
                     if (next === "gitee") setApiBaseUrl("https://gitee.com/api/v5");
                   }}
@@ -195,7 +206,17 @@ export default function ReposPage() {
                 </select>
               </label>
 
-              {source === "remote" ? (
+              {isSvn ? (
+                <label className="text-sm font-medium text-slate-700 lg:col-span-2">
+                  SVN 仓库地址
+                  <input
+                    className="mt-2 w-full rounded-md border border-line bg-white px-3 py-2 outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
+                    value={svnUrl}
+                    onChange={(event) => setSvnUrl(event.target.value)}
+                    placeholder="https://svn.example.com/repos/myproject/trunk 或 svn://host/repo/trunk"
+                  />
+                </label>
+              ) : source === "remote" ? (
                 <>
                   <label className="text-sm font-medium text-slate-700">
                     Owner / Namespace
@@ -247,19 +268,19 @@ export default function ReposPage() {
               <input
                 className="mt-2 w-full rounded-md border border-line bg-white px-3 py-2 outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100"
                 value={apiBaseUrl}
-                disabled={provider === "github"}
+                disabled={provider === "github" || isSvn}
                 onChange={(event) => setApiBaseUrl(event.target.value)}
               />
             </label>
 
             <label className="text-sm font-medium text-slate-700">
-              Access Token
+              {isSvn ? "SVN 密码（可选）" : "Access Token"}
               <input
                 type="password"
                 className="mt-2 w-full rounded-md border border-line bg-white px-3 py-2 outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
                 value={token}
                 onChange={(event) => setToken(event.target.value)}
-                placeholder="public repo 可留空，私有仓库需要 token"
+                placeholder={isSvn ? "匿名仓库可留空，需要认证时填写密码" : "public repo 可留空，私有仓库需要 token"}
               />
             </label>
 
@@ -279,14 +300,14 @@ export default function ReposPage() {
           <div className="mt-5 flex flex-wrap gap-3">
             <PrimaryButton
               onClick={connect}
-              disabled={loading || !supportsRealConnect || (source === "remote" ? !owner.trim() || !repo.trim() : !localPath.trim())}
+              disabled={loading || !supportsRealConnect || (isSvn ? !svnUrl.trim() : source === "remote" ? !owner.trim() || !repo.trim() : !localPath.trim())}
             >
               {loading ? "连接并同步中..." : "连接并自动同步"}
             </PrimaryButton>
           </div>
 
           {!supportsRealConnect && (
-            <p className="mt-3 text-sm text-amber-700">当前平台已在界面预留，但真实 API 同步尚未实现。请选择 GitHub 或 GitHub-compatible API。</p>
+            <p className="mt-3 text-sm text-amber-700">当前平台已在界面预留，但真实 API 同步尚未实现。请选择 GitHub、GitHub-compatible API 或 SVN。</p>
           )}
 
           {result && <pre className="mt-4 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-4 text-xs text-slate-100">{result}</pre>}
@@ -308,7 +329,7 @@ export default function ReposPage() {
                   <div>
                     <div className="font-medium text-ink">{item.full_name}</div>
                     <div className="mt-1 text-xs text-slate-500">
-                      {item.provider || "github"} · {item.default_branch || "main"}
+                      {item.provider || "github"}{item.provider === "svn" ? "" : ` · ${item.default_branch || "main"}`}
                     </div>
                     {item.local_path && <div className="mt-1 break-all text-xs text-slate-500">{item.checkout_mode === "local" ? "本地仓库" : "代码路径"}：{item.local_path}</div>}
                   </div>

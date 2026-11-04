@@ -325,6 +325,12 @@ def _repo_health_answer(repo: Repository, issues: list[Issue], prs: list[PullReq
     notice = f"当前仓库：{repo.full_name}\n\n数据说明：{snapshot['message']}"
     if not snapshot["evidence_count"]:
         return notice
+    if (repo.provider or "github") == "svn":
+        return (
+            f"{notice}\n\n"
+            f"已同步 {snapshot['evidence_count']} 条 SVN 版本记录。\n\n"
+            "建议下一步：查看最近的提交日志和变更路径，定位模块演进或高风险改动。"
+        )
     open_issues = [item for item in issues if item.state == "open"]
     open_prs = [item for item in prs if item.state == "open"]
     merged_prs = [item for item in prs if item.merged_at]

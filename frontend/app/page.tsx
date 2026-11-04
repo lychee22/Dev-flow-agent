@@ -1881,8 +1881,17 @@ export default function DashboardPage() {
 
   async function connectProject() {
     const isLocalSource = projectSource === "local";
-    const parsed = isLocalSource ? null : parseRepositoryInput(projectUrl);
-    if (!isLocalSource && !parsed) {
+    const isSvn = projectProvider === "svn";
+    const parsed = isLocalSource || isSvn ? null : parseRepositoryInput(projectUrl);
+    if (isSvn && !projectUrl.trim()) {
+      setAddProjectStatus({
+        type: "error",
+        title: "连接失败",
+        detail: "请输入 SVN 仓库地址，例如 https://svn.example.com/repos/myproject/trunk。"
+      });
+      return;
+    }
+    if (!isLocalSource && !isSvn && !parsed) {
       setAddProjectStatus({
         type: "error",
         title: "连接失败",
@@ -1903,8 +1912,9 @@ export default function DashboardPage() {
     setAddProjectStatus(null);
     try {
       const connected = await apiPost<RepoConnectResult>("/api/repos/connect", {
-        owner: parsed?.owner,
-        repo: parsed?.repo,
+        owner: isSvn ? undefined : parsed?.owner,
+        repo: isSvn ? undefined : parsed?.repo,
+        svn_url: isSvn ? projectUrl.trim() : undefined,
         local_path: isLocalSource ? projectLocalPath.trim() : undefined,
         clone_parent_dir: !isLocalSource && projectCloneParentDir.trim() ? projectCloneParentDir.trim() : undefined,
         provider: projectProvider,
@@ -1927,13 +1937,17 @@ export default function DashboardPage() {
       setProjectCloneParentDir("");
       setProjectToken("");
       const synced = connected.synced ?? {};
+      const completedDetail =
+        projectProvider === "svn"
+          ? `已同步 ${synced.revisions ?? 0} 条 SVN 版本记录`
+          : `已同步 ${synced.issues ?? 0} 个 Issue、${synced.pull_requests ?? 0} 个 PR、${synced.workflow_runs ?? 0} 条 CI 记录`;
       const syncDetail =
         connected.sync_status === "completed"
-          ? `已同步 ${synced.issues ?? 0} 个 Issue、${synced.pull_requests ?? 0} 个 PR、${synced.workflow_runs ?? 0} 条 CI 记录`
+          ? completedDetail
           : connected.sync_status === "fallback"
             ? `已使用本地缓存模式连接。${connected.message}`
             : connected.sync_status === "empty"
-              ? "同步请求成功，但没有 Issue、PR、CI 数据，暂无法评估仓库健康"
+              ? "同步请求成功，但没有可评估的数据，暂无法评估仓库健康"
               : connected.sync_status === "partial"
                 ? "初次同步范围有限或部分请求失败，请在仓库页执行完整同步后再评估"
                 : connected.sync_status === "failed"
@@ -3086,6 +3100,10 @@ export default function DashboardPage() {
             setProjectProvider(value);
             if (value === "github") setProjectApiBaseUrl("https://api.github.com");
             if (value === "github_compatible") setProjectApiBaseUrl("https://api.example.com");
+            if (value === "svn") {
+              setProjectApiBaseUrl("");
+              setProjectSource("remote");
+            }
           }}
           onApiBaseUrlChange={setProjectApiBaseUrl}
           onTokenChange={setProjectToken}
@@ -4150,8 +4168,9 @@ function AddProjectOverlay({
   onConnect: () => void;
   onClose: () => void;
 }) {
-  const parsed = source === "remote" ? parseRepositoryInput(repoUrl) : null;
-  const canConnect = source === "local" ? Boolean(localPath.trim()) : Boolean(repoUrl.trim());
+  const isSvn = provider === "svn";
+  const parsed = source === "remote" && !isSvn ? parseRepositoryInput(repoUrl) : null;
+  const canConnect = isSvn ? Boolean(repoUrl.trim()) : source === "local" ? Boolean(localPath.trim()) : Boolean(repoUrl.trim());
 
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-6 backdrop-blur-sm">
@@ -4182,6 +4201,7 @@ function AddProjectOverlay({
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(280px,0.9fr)]">
           <section className="rounded-md border border-line bg-white p-4 shadow-sm">
             <div className="grid gap-4">
+              {!isSvn && (
               <div className="grid grid-cols-2 overflow-hidden rounded-md border border-line bg-slate-50 p-1">
                 <button
                   type="button"
@@ -4202,11 +4222,12 @@ function AddProjectOverlay({
                   本地仓库
                 </button>
               </div>
+            )}
 
               {source === "remote" ? (
                 <div className="grid gap-4">
                   <label className="text-sm font-medium text-slate-700">
-                    GitHub 地址
+                    {isSvn ? "SVN 仓库地址" : "GitHub 地址"}
                     <input
                       value={repoUrl}
                       onChange={(event) => onRepoUrlChange(event.target.value)}
@@ -4216,7 +4237,7 @@ function AddProjectOverlay({
                           onConnect();
                         }
                       }}
-                      placeholder="https://github.com/owner/repository 或 owner/repository"
+                      placeholder={isSvn ? "https://svn.example.com/repos/myproject/trunk 或 svn://host/repo/trunk" : "https://github.com/owner/repository 或 owner/repository"}
                       className="mt-2 h-11 w-full rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
                     />
                   </label>
@@ -4264,6 +4285,7 @@ function AddProjectOverlay({
                   >
                     <option value="github">GitHub</option>
                     <option value="github_compatible">GitHub-compatible API</option>
+                    <option value="svn">SVN (Subversion)</option>
                   </select>
                 </label>
 
@@ -4271,7 +4293,7 @@ function AddProjectOverlay({
                   API Base URL
                   <input
                     value={apiBaseUrl}
-                    disabled={provider === "github"}
+                    disabled={provider === "github" || isSvn}
                     onChange={(event) => onApiBaseUrlChange(event.target.value)}
                     className="mt-2 h-10 w-full rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-500"
                   />
@@ -4279,12 +4301,12 @@ function AddProjectOverlay({
               </div>
 
               <label className="text-sm font-medium text-slate-700">
-                Access Token
+                {isSvn ? "SVN 密码（可选）" : "Access Token"}
                 <input
                   type="password"
                   value={token}
                   onChange={(event) => onTokenChange(event.target.value)}
-                  placeholder="public repo 可留空，私有仓库需要 token"
+                  placeholder={isSvn ? "匿名仓库可留空，需要认证时填写密码" : "public repo 可留空，私有仓库需要 token"}
                   className="mt-2 h-10 w-full rounded-md border border-line bg-white px-3 text-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
                 />
               </label>
@@ -4322,7 +4344,16 @@ function AddProjectOverlay({
           <section className="rounded-md border border-line bg-white p-4 shadow-sm">
             <h3 className="text-sm font-semibold text-ink">识别结果</h3>
             <div className="mt-3 rounded-md bg-[#fbf7f2] p-3 text-sm leading-7 text-slate-600">
-              {source === "remote" ? (
+              {isSvn ? (
+                <>
+                  <div>
+                    SVN 地址: <span className="break-all font-medium text-ink">{repoUrl.trim() || "待填写"}</span>
+                  </div>
+                  <div>
+                    下载到: <span className="break-all font-medium text-ink">{cloneParentDir.trim() || "默认缓存目录"}</span>
+                  </div>
+                </>
+              ) : source === "remote" ? (
                 <>
                   <div>
                     Owner: <span className="font-medium text-ink">{parsed?.owner || "待识别"}</span>
@@ -4346,12 +4377,14 @@ function AddProjectOverlay({
               )}
             </div>
             <div className="mt-4 space-y-2 text-xs leading-6 text-slate-500">
-              {source === "remote" ? (
+              {isSvn ? (
+                <div>支持 `https://...`、`svn://...`、`svn+ssh://...` 等远程 SVN 仓库地址。</div>
+              ) : source === "remote" ? (
                 <div>支持 `https://github.com/owner/repo`、`git@github.com:owner/repo.git`、`owner/repo`。</div>
               ) : (
                 <div>本地仓库需要已配置 `origin` 远程地址。</div>
               )}
-              <div>连接成功后会同步 GitHub 数据，并在后台索引代码用于代码 RAG 和风险分析。</div>
+              <div>{isSvn ? "连接成功后会同步 SVN 版本历史与变更路径，并在后台索引代码用于代码 RAG 和风险分析。" : "连接成功后会同步 GitHub 数据，并在后台索引代码用于代码 RAG 和风险分析。"}</div>
               <div>如果连接失败，会直接显示后端返回的原因，不再展开原始 JSON。</div>
             </div>
           </section>

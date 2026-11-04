@@ -15,7 +15,7 @@ async def periodic_repo_sync_loop() -> None:
     while settings.auto_sync_enabled:
         db = SessionLocal()
         try:
-            repos = db.query(Repository).filter(Repository.provider.in_(["github", "github_compatible"])).all()
+            repos = db.query(Repository).filter(Repository.provider.in_(["github", "github_compatible", "svn"])).all()
             repo_ids = [repo.id for repo in repos]
         finally:
             db.close()

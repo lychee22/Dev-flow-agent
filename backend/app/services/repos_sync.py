@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
@@ -7,11 +8,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.security import decrypt_token
-from app.db.models import Issue, PRFile, PRReviewComment, PullRequest, Repository, WorkflowRun
+from app.db.models import Issue, PRFile, PRReviewComment, PullRequest, Repository, SvnRevision, WorkflowRun
 from app.schemas.repos import RepoSyncRequest, RepoSyncResponse
 from app.services.github.actions import get_workflow_run_logs, list_workflow_run_jobs, list_workflow_runs
 from app.services.github.issues import list_issues
 from app.services.github.pull_requests import list_pull_request_files, list_pull_request_review_comments, list_pull_requests
+from app.services.svn.client import SvnClient, SvnError
+
+MAX_SVN_DIFF_REVISIONS = 20
 
 
 def parse_github_datetime(value: str | None) -> datetime | None:
@@ -25,9 +29,14 @@ def login_of(user: dict | None) -> str | None:
 
 
 async def sync_repository(db: Session, repo: Repository, payload: RepoSyncRequest) -> RepoSyncResponse:
-    if repo.provider not in {"github", "github_compatible"}:
-        raise HTTPException(status_code=400, detail=f"{repo.provider} sync is not implemented yet")
+    if repo.provider in {"github", "github_compatible"}:
+        return await _sync_github_repository(db, repo, payload)
+    if repo.provider == "svn":
+        return await _sync_svn_repository(db, repo, payload)
+    raise HTTPException(status_code=400, detail=f"{repo.provider} sync is not implemented yet")
 
+
+async def _sync_github_repository(db: Session, repo: Repository, payload: RepoSyncRequest) -> RepoSyncResponse:
     synced = {"issues": 0, "pull_requests": 0, "workflow_runs": 0}
     token = decrypt_token(repo.github_token_encrypted, settings.token_encryption_key) if repo.github_token_encrypted else None
     base_url = repo.api_base_url
@@ -180,6 +189,92 @@ async def sync_repository(db: Session, repo: Repository, payload: RepoSyncReques
         "empty": "所选数据源请求成功，但未返回记录；不能据此判断仓库健康。",
         "partial": "同步不完整：存在请求失败或数量上限，请查看各数据源状态。",
         "failed": "同步失败，未获取到有效的新数据；保留已有数据。",
+        "skipped": "未选择数据源，没有执行同步。",
+    }
+    if status in {"completed", "empty"}:
+        repo.last_sync_at = now
+    result = RepoSyncResponse(repo_id=repo.id, status=status, synced=synced, sources=sources, errors=errors, message=messages[status])
+    repo.sync_metadata = {**result.model_dump(mode="json"), "attempted_at": now.isoformat(), "limit": payload.limit}
+    db.flush()
+    db.commit()
+    return result
+
+
+async def _sync_svn_repository(db: Session, repo: Repository, payload: RepoSyncRequest) -> RepoSyncResponse:
+    svn_url = (repo.clone_url or "").strip()
+    if not svn_url:
+        raise HTTPException(status_code=400, detail="SVN 仓库缺少 URL。")
+
+    token = decrypt_token(repo.github_token_encrypted, settings.token_encryption_key) if repo.github_token_encrypted else None
+    parsed = urlparse(svn_url)
+    username = parsed.username or None
+    client = SvnClient(svn_url, username=username, password=token)
+
+    synced = {"revisions": 0}
+    sources = {"revisions": {"status": "skipped", "count": 0, "complete": False, "pages": 1}}
+    errors: list[str] = []
+
+    if payload.sync_revisions:
+        try:
+            info = await client.info()
+            if not repo.description and info.get("root"):
+                repo.description = f"SVN repository · {info.get('root')}"
+        except SvnError as exc:
+            errors.append(f"info: {exc}")
+
+        try:
+            revisions = await client.log(limit=payload.limit)
+        except (SvnError, ValueError) as exc:
+            errors.append(f"revisions: {exc}")
+            sources["revisions"]["status"] = "failed"
+            revisions = []
+        else:
+            complete = payload.limit is None
+            sources["revisions"] = {
+                "status": ("completed" if revisions else "empty") if complete else "partial",
+                "count": len(revisions),
+                "complete": complete,
+                "pages": 1,
+            }
+            for index, item in enumerate(revisions):
+                revision_number = item.get("revision")
+                if revision_number is None:
+                    continue
+                row = (
+                    db.query(SvnRevision)
+                    .filter(SvnRevision.repo_id == repo.id, SvnRevision.revision == revision_number)
+                    .one_or_none()
+                )
+                if row is None:
+                    row = SvnRevision(repo_id=repo.id, revision=revision_number)
+                    db.add(row)
+                row.author = item.get("author")
+                row.date = item.get("date")
+                row.message = item.get("message")
+                row.changed_paths = item.get("changed_paths") or []
+                if index < MAX_SVN_DIFF_REVISIONS and (row.diff_text is None or payload.limit is not None):
+                    try:
+                        row.diff_text = await client.diff(revision_number)
+                    except SvnError as exc:
+                        errors.append(f"revision r{revision_number}/diff: {exc}")
+                synced["revisions"] += 1
+
+    requested = [item for item in sources.values() if item["status"] != "skipped"]
+    if not requested:
+        status = "skipped"
+    elif all(item["status"] == "failed" for item in requested):
+        status = "failed"
+    elif any(item["status"] in {"failed", "partial"} for item in requested):
+        status = "partial"
+    else:
+        status = "completed" if any(synced.values()) else "empty"
+
+    now = datetime.now(timezone.utc)
+    messages = {
+        "completed": "已完成 SVN 版本历史的同步。",
+        "empty": "SVN 日志请求成功，但未返回任何版本记录。",
+        "partial": "SVN 同步不完整：存在请求失败或数量上限，请查看数据源状态。",
+        "failed": "SVN 同步失败，未获取到有效的版本记录；保留已有数据。",
         "skipped": "未选择数据源，没有执行同步。",
     }
     if status in {"completed", "empty"}:

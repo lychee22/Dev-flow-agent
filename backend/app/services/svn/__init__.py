@@ -1,0 +1,1 @@
+"""SVN repository access helpers (thin wrapper around the `svn` CLI)."""

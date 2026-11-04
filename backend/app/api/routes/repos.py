@@ -11,7 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.db.models import ActionDraft, AgentRun, AgentTaskRun, AgentWorkflowRun, AnalysisResult, AuditLog, ChatFeedback, ChatMessage, ChatSession, CodeRelation, CodeSymbol, Conversation, ConversationMemory, Document, EvidenceItem, Issue, KnowledgeBaseConfig, KnowledgeGraphEdge, KnowledgeSourceDocument, MemoryCandidate, PRFile, PRReviewComment, ProjectIndexState, PullRequest, RecallEvent, Repository, RetrievalTestRun, ThreadMemory, WorkflowRun, Workspace
+from app.db.models import ActionDraft, AgentRun, AgentTaskRun, AgentWorkflowRun, AnalysisResult, AuditLog, ChatFeedback, ChatMessage, ChatSession, CodeRelation, CodeSymbol, Conversation, ConversationMemory, Document, EvidenceItem, Issue, KnowledgeBaseConfig, KnowledgeGraphEdge, KnowledgeSourceDocument, MemoryCandidate, PRFile, PRReviewComment, ProjectIndexState, PullRequest, RecallEvent, Repository, RetrievalTestRun, SvnRevision, ThreadMemory, WorkflowRun, Workspace
 from app.db.session import get_db
 from app.schemas.repos import RepoConnectRequest, RepoConnectResponse, RepoResponse, RepoSyncRequest, RepoSyncResponse
 from app.core.config import settings
@@ -20,10 +20,11 @@ from app.services.github.client import GitHubClient
 from app.services.code_analysis import sync_repository_code_analysis_by_id
 from app.services.rag.vector_store import delete_milvus_documents
 from app.services.repos_sync import sync_repository
+from app.services.svn.client import SvnClient, SvnError
 
 router = APIRouter()
 
-SUPPORTED_CONNECT_PROVIDERS = {"github", "github_compatible"}
+SUPPORTED_CONNECT_PROVIDERS = {"github", "github_compatible", "svn"}
 GITHUB_HOSTS = {"github.com", "www.github.com"}
 
 
@@ -154,6 +155,99 @@ def _clone_target_from_parent(raw_parent: str, repo_name: str) -> Path:
     return target
 
 
+def _svn_repo_identity(svn_url: str) -> tuple[str, str]:
+    """Derive a stable owner/name pair from an SVN URL for display as `full_name`."""
+    parsed = urlparse(svn_url)
+    host = parsed.netloc or "svn"
+    parts = [item for item in parsed.path.split("/") if item]
+    if not parts:
+        return host, "svn-repository"
+    name = parts[-1]
+    if name in {"trunk", "branches", "tags", "branch", "tag"} and len(parts) >= 2:
+        name = parts[-2]
+    parent = "/".join(parts[:-1])
+    owner = f"{host}/{parent}" if parent else host
+    return owner, name
+
+
+async def _connect_svn_repo(
+    payload: RepoConnectRequest,
+    token: str | None,
+    clone_parent_dir: str | None,
+    background_tasks: BackgroundTasks,
+    db: Session,
+) -> RepoConnectResponse:
+    svn_url = _clean_text(payload.svn_url) or _clean_text(payload.repo)
+    if not svn_url:
+        svn_url = _clean_text(payload.owner)
+    if not svn_url:
+        raise HTTPException(status_code=400, detail="请提供 SVN 仓库 URL。")
+
+    parsed = urlparse(svn_url)
+    username = parsed.username or None
+    client = SvnClient(svn_url, username=username, password=token)
+    try:
+        info = await client.info()
+    except SvnError as exc:
+        raise HTTPException(status_code=400, detail=f"SVN 仓库连接失败：{exc}") from exc
+
+    owner_name, name = _svn_repo_identity(svn_url)
+    full_name = f"{owner_name}/{name}"
+    checkout_path: Path | None = None
+    checkout_mode = "managed"
+    if clone_parent_dir:
+        checkout_path = _clone_target_from_parent(clone_parent_dir, name)
+
+    repo = db.query(Repository).filter(Repository.full_name == full_name).one_or_none()
+    if repo is None:
+        repo = Repository(owner=owner_name, name=name, full_name=full_name)
+        db.add(repo)
+    repo.owner = owner_name
+    repo.name = name
+    repo.provider = "svn"
+    repo.api_base_url = None
+    repo.clone_url = svn_url
+    if token:
+        repo.github_token_encrypted = encrypt_token(token, settings.token_encryption_key)
+    repo.description = repo.description or f"SVN repository · {info.get('root') or svn_url}"
+    repo.default_branch = None
+    repo.local_path = str(checkout_path) if checkout_path else None
+    repo.checkout_mode = checkout_mode
+    repo.github_id = None
+    db.commit()
+    db.refresh(repo)
+
+    sync_result = await sync_repository(
+        db,
+        repo,
+        RepoSyncRequest(
+            sync_issues=False,
+            sync_pull_requests=False,
+            sync_workflow_runs=False,
+            sync_revisions=True,
+            limit=payload.initial_sync_limit,
+        ),
+    )
+    background_tasks.add_task(sync_repository_code_analysis_by_id, repo.id)
+
+    return RepoConnectResponse(
+        repo_id=repo.id,
+        full_name=repo.full_name,
+        provider=repo.provider,
+        api_base_url=repo.api_base_url,
+        clone_url=repo.clone_url,
+        local_path=repo.local_path,
+        checkout_mode=repo.checkout_mode,
+        default_branch=repo.default_branch,
+        connected=True,
+        demo_mode=False,
+        message=f"SVN 仓库连接成功。{sync_result.message}",
+        sync_status=sync_result.status,
+        synced=sync_result.synced,
+        sync_details=sync_result.model_dump(mode="json"),
+    )
+
+
 @router.post("/connect", response_model=RepoConnectResponse)
 async def connect_repo(payload: RepoConnectRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)) -> RepoConnectResponse:
     local_path = _clean_text(payload.local_path)
@@ -165,6 +259,9 @@ async def connect_repo(payload: RepoConnectRequest, background_tasks: Background
     checkout_path: Path | None = None
     checkout_mode = "managed"
     remote_info: GitRemoteInfo | None = None
+
+    if requested_provider == "svn":
+        return await _connect_svn_repo(payload, token, clone_parent_dir, background_tasks, db)
 
     if local_path:
         checkout_path, remote_info = _inspect_local_repository(local_path)
@@ -423,6 +520,7 @@ async def delete_repo(repo_id: UUID, db: Session = Depends(get_db)) -> dict:
     db.query(Issue).filter(Issue.repo_id == repo.id).delete(synchronize_session=False)
     db.query(PullRequest).filter(PullRequest.repo_id == repo.id).delete(synchronize_session=False)
     db.query(WorkflowRun).filter(WorkflowRun.repo_id == repo.id).delete(synchronize_session=False)
+    db.query(SvnRevision).filter(SvnRevision.repo_id == repo.id).delete(synchronize_session=False)
     for workspace in db.query(Workspace).all():
         next_repo_ids = [item for item in (workspace.repo_ids or []) if str(item) != str(repo.id)]
         if next_repo_ids != (workspace.repo_ids or []):

@@ -11,6 +11,7 @@ class RepoConnectRequest(BaseModel):
     github_token: str | None = None
     provider: str = "github"
     api_base_url: str | None = None
+    svn_url: str | None = None
     local_path: str | None = None
     clone_parent_dir: str | None = None
     demo_mode: bool = False
@@ -18,6 +19,7 @@ class RepoConnectRequest(BaseModel):
     sync_issues: bool = True
     sync_pull_requests: bool = True
     sync_workflow_runs: bool = True
+    sync_revisions: bool = True
 
 
 class RepoResponse(BaseModel):
@@ -60,6 +62,7 @@ class RepoSyncRequest(BaseModel):
     sync_issues: bool = True
     sync_pull_requests: bool = True
     sync_workflow_runs: bool = True
+    sync_revisions: bool = True
     limit: int | None = Field(default=None, ge=1, description="Total records per source; null syncs all pages")
 
 

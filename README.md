@@ -1,10 +1,11 @@
 # DevFlow AI
 
-DevFlow AI 是一个面向 GitHub PR / Issue 研发协作的全栈 AI Agent 项目。系统会连接仓库数据，分析 Issue、PR diff、CI 日志、项目知识库和本地工作区代码，并返回结构化建议与安全的操作草稿。
+DevFlow AI 是一个面向 GitHub PR / Issue 以及 SVN 版本历史研发协作的全栈 AI Agent 项目。系统会连接仓库数据，分析 Issue、PR diff、CI 日志、SVN 版本历史、项目知识库和本地工作区代码，并返回结构化建议与安全的操作草稿。
 
 ## 核心能力
 
 - 连接并同步 GitHub 仓库中的 Issue、Pull Request、PR 文件、Review 评论、Workflow Run、Job 和日志。
+- 连接并同步 SVN 仓库的版本历史（revision）、提交者、提交信息与变更路径，并可选抓取最近版本的 diff。
 - Issue 分析：分类、优先级、复杂度、推荐负责人、重复候选和行动项。
 - PR 审查：摘要、关键变更、风险点、检查清单、测试建议和需要重点关注的文件。
 - CI 排障：失败类型、可能原因、排查步骤和相关上下文。
@@ -83,6 +84,17 @@ npm run dev
 仓库健康分析会检查数据是否为空、同步是否完整及是否超过 24 小时。数据不足时明确提示，Observer 阻止据此给出可推进的结论；统计信息不再附带固定置信度。旧数据库缺少可验证的同步记录时，需要重新同步。升级后重启后端，启动流程会自动补充 `repositories.sync_metadata` 字段，保留原有数据。
 
 在 `backend` 目录运行 `python -m pytest app/tests/test_repo_sync_integration.py -q`，可验证真实本地 HTTP 分页、数据库写入、故障处理、健康回答和旧数据库升级。
+
+## SVN 仓库支持
+
+仓库页的「托管平台」下拉框新增 `SVN (Subversion)`。选择一个远程 SVN 地址（`https://...`、`svn://...`、`svn+ssh://...` 或 `file:///...`）即可接入并同步：
+
+- 后端用本机的 `svn` 命令行工具（`svn info --xml` / `svn log --xml --verbose` / `svn diff -c`）读取仓库，不再依赖 GitHub REST API，因此接入前需要在本机安装 Subversion 客户端（`svn --version` 可用即可）。
+- 同步内容为版本历史：`revision`、提交者、提交时间、提交信息与变更路径（`svn_revisions` 表）；最近 20 条版本会同时抓取 diff 文本，便于 Agent 查看具体改动。同步返回的 `synced` 使用 `revisions` 字段，`sources` 使用 `revisions` 数据源。
+- 代码索引与分析会使用 `svn checkout` 检出代码，健康分析对 SVN 仓库按版本记录数判断数据是否充足。
+- `POST /api/repos/connect` 通过 `provider: "svn"` 与 `svn_url` 接入，`POST /api/repos/{repo_id}/sync` 通过 `sync_revisions` 触发同步；定时同步也会覆盖已接入的 SVN 仓库。
+
+在 `backend` 目录运行 `python -m pytest app/tests/test_svn_sync.py -q`，可验证 SVN 日期解析、仓库标识推导和 `svn log --xml` 变更路径解析。
 
 ## RAG 知识问答系统
 

@@ -42,6 +42,7 @@ class Repository(Base):
     issues: Mapped[list["Issue"]] = relationship(back_populates="repo", cascade="all, delete-orphan")
     pull_requests: Mapped[list["PullRequest"]] = relationship(back_populates="repo", cascade="all, delete-orphan")
     workflow_runs: Mapped[list["WorkflowRun"]] = relationship(back_populates="repo", cascade="all, delete-orphan")
+    svn_revisions: Mapped[list["SvnRevision"]] = relationship(back_populates="repo", cascade="all, delete-orphan")
 
 
 class Workspace(Base):
@@ -175,6 +176,22 @@ class WorkflowRun(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     repo: Mapped[Repository] = relationship(back_populates="workflow_runs")
+
+
+class SvnRevision(Base):
+    __tablename__ = "svn_revisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repo_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("repositories.id"), index=True)
+    revision: Mapped[int] = mapped_column(BigInteger, index=True)
+    author: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    changed_paths: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    diff_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    repo: Mapped[Repository] = relationship(back_populates="svn_revisions")
 
 
 class AnalysisResult(Base):

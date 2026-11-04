@@ -162,9 +162,79 @@ def _is_git_work_tree(path: Path) -> bool:
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
 
+def _run_svn(args: list[str], cwd: Path | None = None) -> None:
+    subprocess.run(
+        ["svn", "--non-interactive", "--no-auth-cache", *args],
+        cwd=str(cwd) if cwd else None,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=180,
+    )
+
+
+def _is_svn_work_tree(path: Path) -> bool:
+    if not path.exists() or not path.is_dir() or not shutil.which("svn"):
+        return False
+    result = subprocess.run(
+        ["svn", "--non-interactive", "info", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    return result.returncode == 0
+
+
+def _svn_revision_text(path: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["svn", "--non-interactive", "info", "--show-item", "revision", str(path)],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=30,
+        )
+        return result.stdout.strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _sync_svn_checkout(repo: Repository, stored_path: Path | None, checkout_mode: str) -> Path:
+    if stored_path and checkout_mode == "local":
+        if not _is_svn_work_tree(stored_path):
+            raise RuntimeError(f"已配置的本地仓库路径不是 SVN 工作副本：{stored_path}")
+        return stored_path
+
+    target = stored_path or _repo_checkout_path(repo)
+    svn_url = _clone_url(repo)  # For svn provider `clone_url` holds the SVN URL.
+    if not shutil.which("svn"):
+        raise RuntimeError("未找到 svn 可执行文件，无法检出仓库代码")
+
+    if _is_svn_work_tree(target):
+        try:
+            _run_svn(["update"], cwd=target)
+        except subprocess.CalledProcessError as exc:
+            logger.warning("更新现有 SVN checkout %s 失败，将使用缓存文件：%s", target, (exc.stderr or exc).strip())
+        return target
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if stored_path and any(target.iterdir()):
+            raise RuntimeError(f"Configured download target already exists and is not an empty SVN work copy: {target}")
+        shutil.rmtree(target)
+    _run_svn(["checkout", svn_url, str(target)])
+    return target
+
+
 def _sync_checkout(repo: Repository, token: str | None) -> Path:
     stored_path = _stored_checkout_path(repo)
     checkout_mode = getattr(repo, "checkout_mode", None) or "managed"
+    provider = getattr(repo, "provider", None) or "github"
+
+    if provider == "svn":
+        return _sync_svn_checkout(repo, stored_path, checkout_mode)
 
     if stored_path and checkout_mode == "local":
         if not _is_git_work_tree(stored_path):
@@ -372,8 +442,13 @@ def purge_legacy_code_documents(db: Session, repo_id: uuid.UUID | None = None) -
 async def sync_repository_code_analysis(db: Session, repo: Repository) -> int:
     token = decrypt_token(repo.github_token_encrypted, settings.token_encryption_key) if repo.github_token_encrypted else None
     checkout_path = await asyncio.to_thread(_sync_checkout, repo, token)
-    branch = repo.default_branch or _git_text(["branch", "--show-current"], checkout_path) or "main"
-    commit_sha = _git_text(["rev-parse", "HEAD"], checkout_path)
+    provider = getattr(repo, "provider", None) or "github"
+    if provider == "svn":
+        branch = "trunk"
+        commit_sha = _svn_revision_text(checkout_path)
+    else:
+        branch = repo.default_branch or _git_text(["branch", "--show-current"], checkout_path) or "main"
+        commit_sha = _git_text(["rev-parse", "HEAD"], checkout_path)
     symbol_count = await asyncio.to_thread(
         _sync_code_graph,
         db,
