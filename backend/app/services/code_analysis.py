@@ -144,6 +144,8 @@ def _run_git(args: list[str], cwd: Path | None = None) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=180,
     )
 
@@ -157,6 +159,8 @@ def _is_git_work_tree(path: Path) -> bool:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
     )
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
@@ -170,6 +174,8 @@ def _run_svn(args: list[str], cwd: Path | None = None) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=180,
     )
 
@@ -194,6 +200,8 @@ def _svn_revision_text(path: Path) -> str | None:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         return result.stdout.strip() or None
@@ -307,6 +315,8 @@ def _git_text(args: list[str], cwd: Path) -> str | None:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         return result.stdout.strip() or None

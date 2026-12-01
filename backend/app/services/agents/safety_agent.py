@@ -1,16 +1,18 @@
-from typing import Any
+from typing import Any, cast
 
-from app.schemas.analysis import SafetyOutput
+from app.schemas.analysis import SafetyOutput # 这里引入的是输出结果的类型
 from app.services.agents.base import BaseAgent
 
 
 class SafetyAgent(BaseAgent):
-    name = "safety_agent"
-    description = "检查某个操作是否需要人工确认。"
-    available_tools = ["classify_action_risk"]
+    name: str = "safety_agent"
+    description: str = "检查某个操作是否需要人工确认。"
+    available_tools: list[str] = ["classify_action_risk"]
 
     async def run(self, input_data: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        action = input_data.get("action", "").lower()
+        # 用 cast 将 Any 显式收窄为 str，消除 reportAny（运行时仍需 isinstance 兜底）
+        action_value = cast(object, input_data.get("action", ""))
+        action: str = action_value.lower() if isinstance(action_value, str) else ""
         risky = any(
             token in action
             for token in [
