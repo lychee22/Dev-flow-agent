@@ -2,7 +2,7 @@
 
 ## 当前快照
 
-- 2026-12-01: 已提交本地变更（分支 main，未推送）：`aa40324` fix(backend) 子进程 UTF-8 解码 + SQLite WAL/busy_timeout + safety_agent 类型收紧；docs 提交（学习笔记/tutorial/codes/04 练习脚本/WORKLOG；本条随该提交入库，哈希见 git log）。相关测试子集 56 passed。`scripts/_run_bom.ps1` 已于 2026-12-01 删除（未跟踪的 start_rag.ps1 副本，内容相同、仅多一个 UTF-8 BOM，疑为测试 BOM 的临时文件）。2026-12-01 敏感信息核验（按 .env 实际值全库精确搜索，值未打印）：LLM/Embedding API key 从未进入任何提交；网关 base URL 仅曾存在于 amend 前的两个不可达对象（479bc42/137b6ba），已用 reflog expire + gc 清除。2026-12-01 已将「交接注意」中的内网网关 IP 脱敏（地址不记录）。
+- 2026-12-01: 已提交并推送至 origin/main（2026-12-01，c37baf7..61cc9da，推送前已按值核验无 API key / base URL）：`aa40324` fix(backend) 子进程 UTF-8 解码 + SQLite WAL/busy_timeout + safety_agent 类型收紧；docs 提交（学习笔记/tutorial/codes/04 练习脚本/WORKLOG；本条随该提交入库，哈希见 git log）。相关测试子集 56 passed。`scripts/_run_bom.ps1` 已于 2026-12-01 删除（未跟踪的 start_rag.ps1 副本，内容相同、仅多一个 UTF-8 BOM，疑为测试 BOM 的临时文件）。2026-12-01 敏感信息核验（按 .env 实际值全库精确搜索，值未打印）：LLM/Embedding API key 从未进入任何提交；网关 base URL 仅曾存在于 amend 前的两个不可达对象（479bc42/137b6ba），已用 reflog expire + gc 清除。2026-12-01 已将「交接注意」中的内网网关 IP 脱敏（地址不记录）。
 - 2026-11-30: 测试模式 + LLM 已启用（start_rag.ps1 -UseConfiguredLLM）验证通过：后端 8000（PID 19800）、前端 3000（PID 22912）；embedding 仍为 deterministic（零 API 调用）；generation.llm_configured=true（model=glm-5.4），端到端 /ask 已用真实 LLM 回答（3 个证据源）。用户已导入 lychee22/Dev-flow-agent（65 分段）。
 - 2026-11-30: 已核查主对话框回复为「SSE 伪流式」：传输层是 text/event-stream，但 LLM 用 ainvoke 一次性返回，再按 36 字切片发 delta；issues/PR/CI 的 analyze/stream 才是真流式（chat_text_stream, stream=True）。无代码改动。
 - 2026-11-30: 已完成生产就绪审计（只读，无代码改动）：结论「高级课程/演示级，非生产级」。硬门槛：无真实鉴权（ensure_demo_user 自动 owner，99 路由仅 24 挂装饰性依赖、无限流）、无 Alembic 迁移（create_all）、Fernet key 由 SHA-256 派生、仅 basicConfig 日志、git 仅 2 次提交。pytest 241/244 通过（3 个 embedding/eval 断言失败，疑环境相关）；tsc 通过。
